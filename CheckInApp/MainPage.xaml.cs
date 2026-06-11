@@ -1,5 +1,7 @@
-﻿using CheckInApp.Services;
+﻿using CheckInApp.Converters;
+using CheckInApp.Services;
 using CheckInApp.ViewModels;
+using CommunityToolkit.Mvvm.Messaging;
 
 namespace CheckInApp;
 
@@ -7,6 +9,11 @@ public partial class MainPage : ContentPage
 {
     private readonly IBarcodeService? _barcodeService;
     private bool _isProcessing;
+    double _startY;
+    double _currentY;
+    const double OpenPosition = 0;
+    const double ClosedPosition = 400;
+    const double SnapThreshold = 120;
 
     // BUG FIX 3: MainViewModel se inyecta desde DI para que BindingContext esté
     // disponible desde el constructor y no dependa de la instancia creada en XAML.
@@ -34,6 +41,35 @@ public partial class MainPage : ContentPage
             AutoRotate = true,
             Multiple = false
         };
+
+        //WeakReferenceMessenger.Default.Register<CloseDetailMessage>(this, async (r, m) =>
+        //{
+        //    await HideDetails();
+        //});
+    }
+
+    protected override async void OnAppearing()
+    {
+        base.OnAppearing();
+
+        //if (BindingContext is MainViewModel vm)
+        //{
+        //    vm.PropertyChanged += async (s, e) =>
+        //    {
+        //        if (e.PropertyName == nameof(vm.MostrarDetalles))
+        //        {
+        //            if (vm.MostrarDetalles)
+        //                await ShowSheet();
+        //            else
+        //                await HideSheet();
+        //        }
+        //    };
+        //}
+
+        //// Tap backdrop para cerrar
+        //var tap = new TapGestureRecognizer();
+        //tap.Tapped += async (s, e) => await HideSheet();
+        //Backdrop.GestureRecognizers.Add(tap);
     }
 
     protected override void OnDisappearing()
@@ -51,6 +87,7 @@ public partial class MainPage : ContentPage
         MainThread.BeginInvokeOnMainThread(async () =>
         {
             await ProcesarCodigo(barcode);
+            MostrarPanelDetalle();
         });
     }
 
@@ -64,6 +101,7 @@ public partial class MainPage : ContentPage
             MainThread.BeginInvokeOnMainThread(async () =>
             {
                 await ProcesarCodigo(result.Value);
+                MostrarPanelDetalle();
             });
         }
     }
@@ -84,6 +122,7 @@ public partial class MainPage : ContentPage
         finally
         {
             _isProcessing = false;
+            MostrarPanelDetalle();
         }
     }
 
@@ -93,4 +132,77 @@ public partial class MainPage : ContentPage
         viewModel.IsScanning = false;
         viewModel.StatusMessage = "Escaneo cancelado";
     }
+
+
+    #region PANEL DRAGGING (opcional, mejora UX)
+    private async void MostrarPanelDetalle()
+    {
+        if (BindingContext is MainViewModel vm && vm.InvitadoSeleccionado != null)
+        {
+            // Calcular la altura máxima disponible desde arriba hasta la toolbar
+            double toolbarY = ToolbarBorder.Y; // posición Y absoluta de la toolbar
+            double safeMargin = 20;            // separación visual entre el panel y la toolbar
+            double maxHeight = toolbarY - safeMargin;
+
+            // Si por alguna razón aún no está renderizada la toolbar, usa un valor grande
+            if (maxHeight <= 200)
+                maxHeight = 600;
+
+            DetailSheet.HeightRequest = maxHeight;
+
+            OverlayGrid.IsVisible = true;
+            DetailSheet.TranslationY = 450;
+            Backdrop.Opacity = 0.0;
+
+            await Task.WhenAll(
+                Backdrop.FadeTo(0.4, 280, Easing.CubicOut),
+                DetailSheet.TranslateTo(0, 0, 350, Easing.CubicOut)
+            );
+        }
+    }
+
+    private async Task OcultarPanelDetalle()
+    {
+        await Task.WhenAll(
+            Backdrop.FadeTo(0.0, 200, Easing.CubicIn),
+            DetailSheet.TranslateTo(0, 450, 300, Easing.CubicIn)
+        );
+
+        if (BindingContext is MainViewModel vm)
+            vm.LimpiarResultadoCommand.Execute(null);
+
+        OverlayGrid.IsVisible = false;
+    }
+
+    // Manejo del Pan actualizado (arrastrar hacia abajo)
+    private async void OnPanUpdated(object sender, PanUpdatedEventArgs e)
+    {
+        switch (e.StatusType)
+        {
+            case GestureStatus.Running:
+                double newY = Math.Max(0, DetailSheet.TranslationY + e.TotalY);
+                DetailSheet.TranslationY = newY;
+                // Sincronizar opacidad del backdrop con la posición
+                Backdrop.Opacity = 0.4 * (1 - newY / 450);
+                break;
+
+            case GestureStatus.Completed:
+                if (DetailSheet.TranslationY > 180)  // umbral para cerrar
+                    await OcultarPanelDetalle();
+                else
+                    await Task.WhenAll(
+                        Backdrop.FadeTo(0.4, 250, Easing.CubicOut),
+                        DetailSheet.TranslateTo(0, 0, 250, Easing.CubicOut)
+                    );
+                break;
+        }
+    }
+
+    // Cerrar tocando el backdrop
+    private async void OnBackdropTapped(object sender, TappedEventArgs e)
+    {
+        await OcultarPanelDetalle();
+    }
+    #endregion
+
 }
