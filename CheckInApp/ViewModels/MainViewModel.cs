@@ -37,6 +37,7 @@ namespace CheckInApp.ViewModels
         [ObservableProperty] private string porcentajeAsistenciaDecimal;
         [ObservableProperty] private string textoBusqueda;
         [ObservableProperty] private string filtroSeleccionado;
+        [ObservableProperty] private bool esRegistroDuplicado;
 
         public MainViewModel()
         {
@@ -340,6 +341,7 @@ namespace CheckInApp.ViewModels
             try
             {
                 IsScanning = false;
+                EsRegistroDuplicado = false;
 
                 var codigo = LimpiarCodigoEscaneado(resultado);
                 var empleado = BuscarEmpleado(codigo);
@@ -347,6 +349,26 @@ namespace CheckInApp.ViewModels
                 if (empleado == null)
                 {
                     StatusMessage = $"❌ Empleado no encontrado: {codigo}";
+                    return;
+                }
+
+                if (empleado.Asistio)
+                {
+                    EsRegistroDuplicado = true;
+                    Vibration.Vibrate(TimeSpan.FromMilliseconds(50));
+
+                    await Application.Current.MainPage.DisplayAlert(
+               "⚠️ REGISTRO DUPLICADO",
+               $"El empleado ya registró su asistencia:\n\n" +
+               $"👤 {empleado.Nombre}\n" +
+               $"🏢 {empleado.Departamento}\n" +
+               $"📋 Nómina: {empleado.Nomina}\n" +
+               $"🕐 Hora de registro: {empleado.HoraCheckIn:HH:mm:ss}\n\n" +
+               "No se permite doble registro.",
+               "ENTENDIDO");
+
+                    StatusMessage = $"⚠️ DUPLICADO: {empleado.Nombre} ya registró a las {empleado.HoraCheckIn:HH:mm:ss}";
+                    InvitadoSeleccionado = null;
                     return;
                 }
 
@@ -411,13 +433,6 @@ namespace CheckInApp.ViewModels
                 }
                 else
                 {
-                    if (empleado.Asistio)
-                    {
-                        StatusMessage = $"⚠️ {empleado.Nombre} ya registró a las {empleado.HoraCheckIn:HH:mm}";
-                        InvitadoSeleccionado = empleado;
-                        return;
-                    }
-
                     empleado.Asistio = true;
                     empleado.HoraCheckIn = DateTime.Now;
 
@@ -1421,7 +1436,7 @@ namespace CheckInApp.ViewModels
             }
             catch (Exception ex) { StatusMessage = $"❌ Error: {ex.Message}"; }
             finally { IsLoading = false; }
-        }  
+        }
 
         public ICommand MostrarDetallesCommand => new Command(() =>
         {
