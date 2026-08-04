@@ -10,6 +10,7 @@ using Newtonsoft.Json;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows.Input;
 
 namespace CheckInApp.ViewModels
@@ -91,6 +92,123 @@ namespace CheckInApp.ViewModels
                     using var stream = await resultado.OpenReadAsync();
                     using var workbook = new XLWorkbook(stream);
 
+                    var hojaTodoPersonal = workbook.Worksheet("TODO EL PERSONAL DE PLANTA");
+                    var hojaConDespensa = workbook.Worksheet("CON DERECHO A DESPENSA");
+                    var hojaRetenerDespensa = workbook.Worksheet("PARA RETENER DESPENSA");
+
+                    if (hojaTodoPersonal == null || hojaConDespensa == null)
+                    {
+                        StatusMessage = "❌ Error: No se encontraron las hojas requeridas en el Excel";
+                        return;
+                    }
+
+                    // ========== CAMBIO 1: Usar HashSet<int> para nóminas ==========
+                    // Códigos con derecho pleno (usando nómina)
+                    var nominasConDespensa = new HashSet<int>();
+                    foreach (var row in hojaConDespensa.RowsUsed().Skip(1))
+                    {
+                        var nomina = row.Cell(1).GetValue<int>();
+                        var nombre = row.Cell(4).GetString()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(nombre) && !nombre.ToUpper().Contains("NOMBRE"))
+                            nominasConDespensa.Add(nomina);
+                    }
+
+                    // Códigos con retención (usando nómina)
+                    var nominasRetencion = new HashSet<int>();
+                    if (hojaRetenerDespensa != null)
+                    {
+                        foreach (var row in hojaRetenerDespensa.RowsUsed().Skip(1))
+                        {
+                            var nomina = row.Cell(1).GetValue<int>();
+                            var nombre = row.Cell(4).GetString()?.Trim();
+                            if (!string.IsNullOrWhiteSpace(nombre) && !nombre.ToUpper().Contains("NOMBRE"))
+                                nominasRetencion.Add(nomina);
+                        }
+                    }
+
+                    // ========== FIN CAMBIO ==========
+
+                    var data = new List<QrResult>();
+                    foreach (var row in hojaTodoPersonal.RowsUsed().Skip(1))
+                    {
+                        try
+                        {
+                            var nomina = row.Cell(1).GetValue<int>();
+                            var codigo = row.Cell(2).GetFormattedString().Trim();
+                            var codigoBarras = row.Cell(3).GetFormattedString().Trim();
+                            var nombre = row.Cell(4).GetString()?.Trim();
+                            var supervisor = row.Cell(5).GetString()?.Trim();
+                            var departamento = row.Cell(6).GetString()?.Trim();
+
+                            if (string.IsNullOrWhiteSpace(nombre) ||
+                                nombre.ToUpper().Contains("NOMBRE") ||
+                                codigoBarras?.ToUpper().Contains("CODIGO") == true)
+                                continue;
+
+                            // ========== CAMBIO 2: Usar nómina para las comparaciones ==========
+                            bool tieneDerecho = nominasConDespensa.Contains(nomina) || nominasRetencion.Contains(nomina);
+                            bool examenMedicoOk = !nominasRetencion.Contains(nomina);
+                            bool retencionPendiente = nominasRetencion.Contains(nomina);
+                            // ========== FIN CAMBIO ==========
+
+                            data.Add(new QrResult
+                            {
+                                Nomina = nomina,
+                                Codigo = codigo,
+                                CodigoBarras = codigoBarras,
+                                Nombre = nombre,
+                                Supervisor = supervisor,
+                                Departamento = departamento,
+                                ExamenMedico = examenMedicoOk,
+                                TieneDerechoADespensa = tieneDerecho,
+                                RetencionPendiente = retencionPendiente,
+                                FileName = resultado.FileName,
+                                Timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                            });
+                        }
+                        catch { continue; }
+                    }
+
+                    await CargarAsistencia(data);
+
+                    Invitados.Clear();
+                    foreach (var item in data.OrderBy(i => i.Nombre))
+                        Invitados.Add(item);
+
+                    var conDespensa = data.Count(x => x.TieneDerechoADespensa);
+                    var sinDespensa = data.Count(x => !x.TieneDerechoADespensa);
+                    var pendientesMedico = data.Count(x => x.RetencionPendiente);
+                    StatusMessage = $"✅ {Invitados.Count} empleados cargados | Con despensa: {conDespensa} | Sin despensa: {sinDespensa} | Pendientes médico: {pendientesMedico}";
+                    FiltrarInvitados();
+                }
+            }
+            catch (Exception ex) { StatusMessage = $"❌ Error: {ex.Message}"; }
+            finally { IsLoading = false; }
+        }
+        private async Task CargarExcelOG()
+        {
+            try
+            {
+                IsLoading = true;
+                StatusMessage = "Cargando archivo Excel...";
+
+                var resultado = await FilePicker.PickAsync(new PickOptions
+                {
+                    PickerTitle = "Selecciona el archivo Excel",
+                    FileTypes = new FilePickerFileType(new Dictionary<DevicePlatform, IEnumerable<string>>
+            {
+                { DevicePlatform.WinUI,    new[] { ".xlsx", ".xls" } },
+                { DevicePlatform.macOS,    new[] { ".xlsx", ".xls" } },
+                { DevicePlatform.Android,  new[] { "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" } },
+                { DevicePlatform.iOS,      new[] { "org.openxmlformats.spreadsheetml.sheet" } }
+            })
+                });
+
+                if (resultado != null)
+                {
+                    using var stream = await resultado.OpenReadAsync();
+                    using var workbook = new XLWorkbook(stream);
+
                     // Nombres actualizados de las hojas
                     var hojaTodoPersonal = workbook.Worksheet("TODO EL PERSONAL DE PLANTA");
                     var hojaConDespensa = workbook.Worksheet("CON DERECHO A DESPENSA");
@@ -104,6 +222,38 @@ namespace CheckInApp.ViewModels
 
                     // Códigos con derecho pleno
                     var codigosConDespensa = new HashSet<string>();
+                    foreach (var row in hojaConDespensa.RowsUsed().Skip(1))
+                    {
+                        // CAMBIO: GetString() → GetFormattedString()
+                        var cb = row.Cell(3).GetFormattedString().Trim();
+                        var nombre = row.Cell(4).GetString()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(cb) &&
+                            !cb.ToUpper().Contains("CODIGO") &&
+                            !string.IsNullOrWhiteSpace(nombre) &&
+                            !nombre.ToUpper().Contains("NOMBRE"))
+                            codigosConDespensa.Add(cb);
+                    }
+
+                    // Códigos con retención
+                    var codigosRetencion = new HashSet<string>();
+                    if (hojaRetenerDespensa != null)
+                    {
+                        foreach (var row in hojaRetenerDespensa.RowsUsed().Skip(1))
+                        {
+                            // CAMBIO: GetString() → GetFormattedString()
+                            var cb = row.Cell(3).GetFormattedString().Trim();
+                            var nombre = row.Cell(4).GetString()?.Trim();
+                            if (!string.IsNullOrWhiteSpace(cb) &&
+                                !cb.ToUpper().Contains("CODIGO") &&
+                                !string.IsNullOrWhiteSpace(nombre) &&
+                                !nombre.ToUpper().Contains("NOMBRE"))
+                                codigosRetencion.Add(cb);
+                        }
+                    }
+
+                    #region CARGAR LA INFORMACION DE LOS EMPLEADOS
+                    // Códigos con derecho pleno
+                    /*var codigosConDespensa = new HashSet<string>();
                     foreach (var row in hojaConDespensa.RowsUsed().Skip(1))
                     {
                         var cb = row.Cell(3).GetString()?.Trim();
@@ -129,7 +279,8 @@ namespace CheckInApp.ViewModels
                                 !nombre.ToUpper().Contains("NOMBRE"))
                                 codigosRetencion.Add(cb);
                         }
-                    }
+                    }*/
+                    #endregion
 
                     var data = new List<QrResult>();
                     foreach (var row in hojaTodoPersonal.RowsUsed().Skip(1))
@@ -149,8 +300,7 @@ namespace CheckInApp.ViewModels
                                 codigoBarras?.ToUpper().Contains("CODIGO") == true)
                                 continue;
 
-                            bool tieneDerecho = codigosConDespensa.Contains(codigoBarras)
-                                                || codigosRetencion.Contains(codigoBarras);
+                            bool tieneDerecho = codigosConDespensa.Contains(codigoBarras) || codigosRetencion.Contains(codigoBarras);
                             bool examenMedicoOk = !codigosRetencion.Contains(codigoBarras);
 
                             data.Add(new QrResult
@@ -225,7 +375,7 @@ namespace CheckInApp.ViewModels
                     var codigosConDespensa = new HashSet<string>();
                     foreach (var row in hojaConDespensa.RowsUsed().Skip(1))
                     {
-                        var cb = row.Cell(3).GetString()?.Trim();
+                        var cb = row.Cell(3).GetFormattedString()?.Trim();
                         var nombre = row.Cell(4).GetString()?.Trim();
                         if (!string.IsNullOrWhiteSpace(cb) &&
                             !cb.ToUpper().Contains("CODIGO") &&
@@ -239,7 +389,7 @@ namespace CheckInApp.ViewModels
                     {
                         try
                         {
-                            var nomina = row.Cell(1).GetValue<int>();
+                            var nomina = row.Cell(0).GetValue<int>();
                             //var codigo = row.Cell(2).GetString()?.Trim();
                             //var codigoBarras = row.Cell(3).GetString()?.Trim();
                             var codigo = row.Cell(2).GetFormattedString().Trim();
@@ -464,20 +614,15 @@ namespace CheckInApp.ViewModels
             return limpio.Trim();
         }
 
-        private QrResult BuscarEmpleadoOG(string codigo)
+        private QrResult? BuscarEmpleadoOG(string codigo)
         {
-            if (string.IsNullOrWhiteSpace(codigo)) return null;
-            var emp = Invitados.FirstOrDefault(i =>
-                i.CodigoBarras == codigo || i.Codigo == codigo || i.Nomina.ToString() == codigo);
-            if (emp != null) return emp;
+            if (string.IsNullOrWhiteSpace(codigo)) { return null; }
+            var emp = Invitados.FirstOrDefault(i => i.CodigoBarras == codigo || i.Codigo == codigo || i.Nomina.ToString() == codigo);
+            if (emp != null) { return emp; }
             var sin = codigo.Replace("*", "");
-            emp = Invitados.FirstOrDefault(i =>
-                i.CodigoBarras?.Replace("*", "") == sin || i.Codigo?.Replace("*", "") == sin);
-            if (emp != null) return emp;
-            emp = Invitados.FirstOrDefault(i =>
-                codigo.Contains(i.CodigoBarras?.Replace("*", "") ?? "") ||
-                codigo.Contains(i.Codigo?.Replace("*", "") ?? "") ||
-                codigo.Contains(i.Nomina.ToString()));
+            emp = Invitados.FirstOrDefault(i => i.CodigoBarras?.Replace("*", "") == sin || i.Codigo?.Replace("*", "") == sin);
+            if (emp != null) { return emp; }
+            emp = Invitados.FirstOrDefault(i => codigo.Contains(i.CodigoBarras?.Replace("*", "") ?? "") || codigo.Contains(i.Codigo?.Replace("*", "") ?? "") || codigo.Contains(i.Nomina.ToString()));
             if (emp != null) return emp;
             return Invitados.FirstOrDefault(i =>
                 i.CodigoBarras?.Contains(codigo) == true ||
