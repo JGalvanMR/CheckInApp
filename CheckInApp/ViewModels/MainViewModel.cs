@@ -73,6 +73,139 @@ namespace CheckInApp.ViewModels
             try
             {
                 IsLoading = true;
+                StatusMessage = "Cargando archivo Excel de útiles escolares...";
+
+                var resultado = await FilePicker.PickAsync(new PickOptions
+                {
+                    PickerTitle = "Selecciona el archivo Excel de Útiles",
+                    FileTypes = new FilePickerFileType(new Dictionary<DevicePlatform, IEnumerable<string>>
+            {
+                { DevicePlatform.WinUI,    new[] { ".xlsx", ".xls" } },
+                { DevicePlatform.macOS,    new[] { ".xlsx", ".xls" } },
+                { DevicePlatform.Android,  new[] { "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" } },
+                { DevicePlatform.iOS,      new[] { "org.openxmlformats.spreadsheetml.sheet" } }
+            })
+                });
+
+                if (resultado != null)
+                {
+                    using var stream = await resultado.OpenReadAsync();
+                    using var workbook = new XLWorkbook(stream);
+
+                    var hojaTodoPersonal = workbook.Worksheet("TODO EL PERSONAL DE PLANTA");
+                    var hojaPrimaria = workbook.Worksheet("PRIMARIA");
+                    var hojaPreescolar = workbook.Worksheet("PREESCOLAR");
+
+                    if (hojaTodoPersonal == null || hojaPrimaria == null || hojaPreescolar == null)
+                    {
+                        StatusMessage = "❌ Error: No se encontraron todas las hojas requeridas (TODO EL PERSONAL DE PLANTA, PRIMARIA, PREESCOLAR)";
+                        return;
+                    }
+
+                    // ========== 1. CARGAR NÓMINAS DE PRIMARIA EN UN HASHSET ==========
+                    var nominasPrimaria = new HashSet<int>();
+                    foreach (var row in hojaPrimaria.RowsUsed().Skip(1))
+                    {
+                        var nomina = row.Cell(1).GetValue<int>();
+                        var nombre = row.Cell(4).GetString()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(nombre) && !nombre.ToUpper().Contains("NOMBRE"))
+                            nominasPrimaria.Add(nomina);
+                    }
+
+                    // ========== 2. CARGAR NÓMINAS DE PREESCOLAR EN UN HASHSET ==========
+                    var nominasPreescolar = new HashSet<int>();
+                    foreach (var row in hojaPreescolar.RowsUsed().Skip(1))
+                    {
+                        var nomina = row.Cell(1).GetValue<int>();
+                        var nombre = row.Cell(4).GetString()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(nombre) && !nombre.ToUpper().Contains("NOMBRE"))
+                            nominasPreescolar.Add(nomina);
+                    }
+
+                    // ========== 3. PROCESAR TODO EL PERSONAL Y CRUZAR CON LAS HOJAS ==========
+                    var data = new List<QrResult>();
+                    foreach (var row in hojaTodoPersonal.RowsUsed().Skip(1))
+                    {
+                        try
+                        {
+                            var nomina = row.Cell(1).GetValue<int>();
+                            var codigo = row.Cell(2).GetFormattedString().Trim();
+                            var codigoBarras = row.Cell(3).GetFormattedString().Trim();
+                            var nombre = row.Cell(4).GetString()?.Trim();
+                            var supervisor = row.Cell(5).GetString()?.Trim();
+                            var departamento = row.Cell(6).GetString()?.Trim();
+                            var departamentoCrudo = row.Cell(6).GetString()?.Trim();
+
+                            int cantidad = 1;
+                            string nivelTexto = departamentoCrudo;
+
+                            // Intentar extraer la cantidad si el texto empieza con número (Ej: "2 PRIMARIA", "1 Primaria")
+                            if (!string.IsNullOrEmpty(departamentoCrudo))
+                            {
+                                var partes = departamentoCrudo.Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
+                                if (partes.Length > 0 && int.TryParse(partes[0], out int cantExtraida))
+                                {
+                                    cantidad = cantExtraida;
+                                }
+                            }
+
+                            if (string.IsNullOrWhiteSpace(nombre) ||
+                                nombre.ToUpper().Contains("NOMBRE") ||
+                                codigoBarras?.ToUpper().Contains("CODIGO") == true)
+                                continue;
+
+                            // Validamos la pertenencia a las listas de las hojas de Primaria y Preescolar
+                            bool aplicaPrimaria = nominasPrimaria.Contains(nomina);
+                            bool aplicaPreescolar = nominasPreescolar.Contains(nomina);
+                            bool tieneDerecho = aplicaPrimaria || aplicaPreescolar;
+
+                            data.Add(new QrResult
+                            {
+                                Nomina = nomina,
+                                Codigo = codigo,
+                                CodigoBarras = codigoBarras,
+                                Nombre = nombre,
+                                Supervisor = supervisor,
+                                Departamento = departamento,
+                                AplicaPrimaria = aplicaPrimaria,       // <--- Se llena automáticamente aquí
+                                AplicaPreescolar = aplicaPreescolar,   // <--- Se llena automáticamente aquí
+                                TieneDerechoAUtiles = tieneDerecho,    // <--- Se llena automáticamente aquí
+                                CantidadPaquetes = cantidad,
+                                FileName = resultado.FileName,
+                                Timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                            });
+                        }
+                        catch { continue; }
+                    }
+
+                    await CargarAsistencia(data);
+
+                    Invitados.Clear();
+                    foreach (var item in data.OrderBy(i => i.Nombre))
+                        Invitados.Add(item);
+
+                    var totalPrimaria = data.Count(x => x.AplicaPrimaria);
+                    var totalPreescolar = data.Count(x => x.AplicaPreescolar);
+                    var sinBeneficio = data.Count(x => !x.TieneDerechoAUtiles);
+
+                    StatusMessage = $"✅ {Invitados.Count} empleados cargados | Primaria: {totalPrimaria} | Preescolar: {totalPreescolar} | Sin beneficio: {sinBeneficio}";
+                    FiltrarInvitados();
+                }
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"❌ Error: {ex.Message}";
+            }
+            finally
+            {
+                IsLoading = false;
+            }
+        }
+        private async Task CargarExcelDESPENSA()
+        {
+            try
+            {
+                IsLoading = true;
                 StatusMessage = "Cargando archivo Excel...";
 
                 var resultado = await FilePicker.PickAsync(new PickOptions
@@ -485,8 +618,116 @@ namespace CheckInApp.ViewModels
                 NormalizarCodigo(i.Nomina.ToString()) == codigo
             );
         }
+
         [RelayCommand]
         private async Task ProcesarCodigoResultado(string resultado)
+        {
+            try
+            {
+                IsScanning = false;
+                EsRegistroDuplicado = false;
+
+                var codigo = LimpiarCodigoEscaneado(resultado);
+                var empleado = BuscarEmpleado(codigo);
+
+                if (empleado == null)
+                {
+                    StatusMessage = $"❌ Empleado no encontrado: {codigo}";
+                    return;
+                }
+
+                if (empleado.Asistio)
+                {
+                    EsRegistroDuplicado = true;
+                    Vibration.Vibrate(TimeSpan.FromMilliseconds(50));
+
+                    await Application.Current.MainPage.DisplayAlert(
+                       "⚠️ REGISTRO DUPLICADO",
+                       $"El empleado ya recogió sus útiles escolares:\n\n" +
+                       $"👤 {empleado.Nombre}\n" +
+                       $"🏢 {empleado.Departamento}\n" +
+                       $"📋 Nómina: {empleado.Nomina}\n" +
+                       $"🕐 Hora de entrega: {empleado.HoraCheckIn:HH:mm:ss}\n\n" +
+                       "No se permite doble entrega.",
+                       "ENTENDIDO");
+
+                    StatusMessage = $"⚠️ DUPLICADO: {empleado.Nombre} ya registró entrega a las {empleado.HoraCheckIn:HH:mm:ss}";
+                    InvitadoSeleccionado = null;
+                    return;
+                }
+
+                #region VALIDACIÓN DE NIVELES ESCOLARES (PRIMARIA / PREESCOLAR)
+                bool esPrimaria = empleado.AplicaPrimaria;
+                bool esPreescolar = empleado.AplicaPreescolar;
+
+                // Opcional: Aviso si aplica para ambos niveles
+                if (esPrimaria && esPreescolar)
+                {
+                    await Application.Current.MainPage.DisplayAlert(
+                        "🎒 BENEFICIO DOBLE",
+                        $"El empleado:\n\n👤 {empleado.Nombre}\n🏢 {empleado.Departamento}\n📋 Nómina: {empleado.Nomina}\n\n" +
+                        "Tiene derecho a paquetes de útiles para **PRIMARIA y PREESCOLAR**.\n\n" +
+                        "Asegúrate de entregar ambos paquetes correspondientes.",
+                        "OK, Entendido");
+                }
+                #endregion
+
+                #region VALIDACIÓN DE DERECHO A ÚTILES
+                // CORRECCIÓN: Usar 'TieneDerechoAUtiles' en lugar de 'TieneDerechoADespensa'
+                if (!empleado.TieneDerechoAUtiles)
+                {
+                    bool continuar = await Application.Current.MainPage.DisplayAlert(
+                        "⚠️ SIN DERECHO A ÚTILES ESCOLARES",
+                        $"El empleado:\n\n👤 {empleado.Nombre}\n🏢 {empleado.Departamento}\n📋 Nómina: {empleado.Nomina}\n\n" +
+                        "NO aparece en las listas de Primaria ni Preescolar.\n\n¿Deseas registrar la entrega de todos modos?",
+                        "Sí, registrar", "No, cancelar");
+
+                    if (!continuar)
+                    {
+                        StatusMessage = $"⛔ Entrega cancelada para {empleado.Nombre}";
+                        return;
+                    }
+
+                    empleado.Asistio = true;
+                    empleado.HoraCheckIn = DateTime.Now;
+                    empleado.RegistroForzado = true;
+
+                    await GuardarAsistencia();
+                    ActualizarEstadisticas();
+
+                    StatusMessage = $"⚠️ {empleado.Nombre} registrado (SIN DERECHO A ÚTILES — FORZADO)";
+                }
+                else
+                {
+                    // SI TIENE DERECHO (Aquí entra tu empleado de Preescolar correctamente)
+                    empleado.Asistio = true;
+                    empleado.HoraCheckIn = DateTime.Now;
+
+                    await GuardarAsistencia();
+                    ActualizarEstadisticas();
+
+                    string detalleNivel = "";
+                    if (esPrimaria && esPreescolar) detalleNivel = "PRIMARIA Y PREESCOLAR";
+                    else if (esPrimaria) detalleNivel = "PRIMARIA";
+                    else if (esPreescolar) detalleNivel = "PREESCOLAR";
+
+                    //StatusMessage = $"✅ {empleado.Nombre} | {empleado.Departamento} | ÚTILES: {detalleNivel}";
+                    StatusMessage = $"✅ {empleado.Nombre} | Entregar: {empleado.CantidadPaquetes} paquete(s) de {detalleNivel}";
+                }
+                #endregion
+
+                InvitadoSeleccionado = empleado;
+
+                Vibration.Vibrate(TimeSpan.FromMilliseconds(200));
+
+                FiltrarInvitados();
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"❌ Error: {ex.Message}";
+            }
+        }
+        private async Task ProcesarCodigoResultadoDESPENSA(string resultado)
         {
             try
             {

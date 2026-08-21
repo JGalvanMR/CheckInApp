@@ -15,8 +15,8 @@
 
 		<ApplicationId>com.mrlucky.checkinapp</ApplicationId>
 
-		<ApplicationDisplayVersion>2.2</ApplicationDisplayVersion>
-		<ApplicationVersion>22</ApplicationVersion>
+		<ApplicationDisplayVersion>2.3</ApplicationDisplayVersion>
+		<ApplicationVersion>23</ApplicationVersion>
 
 		<WindowsPackageType>None</WindowsPackageType>
 
@@ -64,9 +64,9 @@
 	</ItemGroup>
 
 	<ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">
-	  <AndroidLibrary Include="Platforms\Android\libs\unitechRFID_v2.0.0.5.aar" />
-	  <AndroidLibrary Include="Platforms\Android\libs\UnitechSDK_1.2.35.jar" />
-	  <AndroidLibrary Include="Platforms\Android\libs\usbserial-3.7.3.aar" />
+		<AndroidLibrary Include="Platforms\Android\libs\unitechRFID_v2.0.0.5.aar" />
+		<AndroidLibrary Include="Platforms\Android\libs\UnitechSDK_1.2.35.jar" />
+		<AndroidLibrary Include="Platforms\Android\libs\usbserial-3.7.3.aar" />
 	</ItemGroup>
 
 	<ItemGroup>

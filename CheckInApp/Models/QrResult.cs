@@ -20,7 +20,7 @@ namespace CheckInApp.Models
         [JsonIgnore]
         public DateTime? HoraCheckIn { get; set; }
 
-        // Propiedades adicionales para datos del Excel
+        // Propiedades de datos del Excel
         public int Nomina { get; set; }
         public string Codigo { get; set; }
         public string CodigoBarras { get; set; }
@@ -28,12 +28,30 @@ namespace CheckInApp.Models
         public string Supervisor { get; set; }
         public string Departamento { get; set; }
         public bool TieneDerechoADespensa { get; set; }
-        public bool RegistroForzado { get; set; }
         public bool ExamenMedico { get; set; }
         public bool RetencionPendiente { get; set; }
 
+        // Propiedades específicas para Útiles Escolares
+        public bool AplicaPrimaria { get; set; }
+        public bool AplicaPreescolar { get; set; }
+        public bool TieneDerechoAUtiles { get; set; }
+        public bool RegistroForzado { get; set; }
+
+        // Propiedades nuevas en QrResult.cs
+        public int CantidadPaquetes { get; set; } = 1; // Por defecto 1 si no se especifica
+        public string NivelEscolarTexto { get; set; } // Ej: "2 PRIMARIA" o "PREESCOLAR"
+
         [JsonIgnore]
-        public string EstadoDerecho => TieneDerechoADespensa ? "✓ CON DERECHO" : "⚠️ SIN DERECHO";
+        public string EstadoDerecho
+        {
+            get
+            {
+                if (AplicaPrimaria && AplicaPreescolar) return "🎒 PRIMARIA Y PREESCOLAR";
+                if (AplicaPrimaria) return "📚 PRIMARIA";
+                if (AplicaPreescolar) return "🖍️ PREESCOLAR";
+                return "⚠️ SIN DERECHO";
+            }
+        }
     }
 
     public class InvitadoData
