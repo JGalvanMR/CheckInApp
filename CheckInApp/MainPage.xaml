@@ -974,7 +974,6 @@
                 TranslationY="0"
                 VerticalOptions="End">
 
-
                 <Border.GestureRecognizers>
                     <PanGestureRecognizer PanUpdated="OnPanUpdated" />
                 </Border.GestureRecognizers>
@@ -994,7 +993,7 @@
 
                         <!--  ── SECCIÓN: ESTADO DEL CHECK-IN ──  -->
                         <VerticalStackLayout HorizontalOptions="Center" Spacing="8">
-                            <!--  Icono de estado (usando símbolos coherentes con la lista)  -->
+                            <!--  Icono de estado  -->
                             <Border
                                 BackgroundColor="{Binding InvitadoSeleccionado.RegistroForzado, Converter={StaticResource BoolToColorConverter}, ConverterParameter='Background'}"
                                 HeightRequest="56"
@@ -1018,11 +1017,11 @@
                                 FontAttributes="Bold"
                                 FontSize="14"
                                 HorizontalOptions="Center"
-                                Text="{Binding InvitadoSeleccionado.RegistroForzado, Converter={StaticResource BoolToStringConverter}, ConverterParameter='REGISTRO FORZADO,CHECK-IN EXITOSO'}"
+                                Text="{Binding InvitadoSeleccionado.RegistroForzado, Converter={StaticResource BoolToStringConverter}, ConverterParameter='REGISTRO FORZADO,ENTREGA EXITOSA'}"
                                 TextColor="{Binding InvitadoSeleccionado.RegistroForzado, Converter={StaticResource BoolToColorConverter}, ConverterParameter='Text'}" />
                         </VerticalStackLayout>
 
-                        <!--  SEPARADOR DÚCTIL  -->
+                        <!--  SEPARADOR  -->
                         <BoxView
                             HeightRequest="1"
                             Opacity="0.4"
@@ -1074,30 +1073,49 @@
                             </Border>
                         </VerticalStackLayout>
 
-                        <!--  ── SECCIÓN: DESPENSA ──  -->
+                        <!--  ── SECCIÓN: ÚTILES ESCOLARES Y CANTIDAD ──  -->
                         <Border
-                            Padding="14"
-                            BackgroundColor="{Binding InvitadoSeleccionado.TieneDerechoADespensa, Converter={StaticResource BoolToColorConverter}, ConverterParameter='Background'}"
+                            Padding="16,14"
+                            BackgroundColor="{Binding InvitadoSeleccionado.TieneDerechoAUtiles, Converter={StaticResource BoolToColorConverter}, ConverterParameter='Background'}"
                             Shadow="{StaticResource SubtleShadow}"
-                            Stroke="{Binding InvitadoSeleccionado.TieneDerechoADespensa, Converter={StaticResource BoolToColorConverter}, ConverterParameter='Indicator'}"
+                            Stroke="{Binding InvitadoSeleccionado.TieneDerechoAUtiles, Converter={StaticResource BoolToColorConverter}, ConverterParameter='Indicator'}"
                             StrokeShape="RoundRectangle 16"
                             StrokeThickness="1.2">
-                            <HorizontalStackLayout HorizontalOptions="Center" Spacing="10">
-                                <!--  Mini indicador  -->
-                                <Border
-                                    BackgroundColor="{Binding InvitadoSeleccionado.TieneDerechoADespensa, Converter={StaticResource BoolToColorConverter}, ConverterParameter='Indicator'}"
-                                    HeightRequest="10"
-                                    StrokeShape="RoundRectangle 5"
-                                    StrokeThickness="0"
-                                    VerticalOptions="Center"
-                                    WidthRequest="10" />
-                                <Label
-                                    FontAttributes="Bold"
-                                    FontSize="15"
-                                    Text="{Binding InvitadoSeleccionado.EstadoDerecho}"
-                                    TextColor="{Binding InvitadoSeleccionado.TieneDerechoADespensa, Converter={StaticResource BoolToColorConverter}, ConverterParameter='Text'}"
-                                    VerticalOptions="Center" />
-                            </HorizontalStackLayout>
+                            <VerticalStackLayout Spacing="6">
+                                <HorizontalStackLayout HorizontalOptions="Center" Spacing="10">
+                                    <Border
+                                        BackgroundColor="{Binding InvitadoSeleccionado.TieneDerechoAUtiles, Converter={StaticResource BoolToColorConverter}, ConverterParameter='Indicator'}"
+                                        HeightRequest="10"
+                                        StrokeShape="RoundRectangle 5"
+                                        StrokeThickness="0"
+                                        VerticalOptions="Center"
+                                        WidthRequest="10" />
+                                    <Label
+                                        FontAttributes="Bold"
+                                        FontSize="15"
+                                        Text="{Binding InvitadoSeleccionado.EstadoDerecho}"
+                                        TextColor="{Binding InvitadoSeleccionado.TieneDerechoAUtiles, Converter={StaticResource BoolToColorConverter}, ConverterParameter='Text'}"
+                                        VerticalOptions="Center" />
+                                </HorizontalStackLayout>
+
+                                <!--  Cantidad de paquetes a entregar  -->
+                                <HorizontalStackLayout
+                                    Margin="0,4,0,0"
+                                    HorizontalOptions="Center"
+                                    Spacing="6">
+                                    <Label
+                                        FontSize="13"
+                                        Text="📦 Paquetes a entregar:"
+                                        TextColor="{StaticResource MutedText}"
+                                        VerticalOptions="Center" />
+                                    <Label
+                                        FontAttributes="Bold"
+                                        FontSize="15"
+                                        Text="{Binding InvitadoSeleccionado.CantidadPaquetes}"
+                                        TextColor="{Binding InvitadoSeleccionado.TieneDerechoAUtiles, Converter={StaticResource BoolToColorConverter}, ConverterParameter='Text'}"
+                                        VerticalOptions="Center" />
+                                </HorizontalStackLayout>
+                            </VerticalStackLayout>
                         </Border>
 
                         <!--  ── ADVERTENCIA (solo si es forzado) ──  -->
@@ -1112,7 +1130,7 @@
                                 FontSize="12"
                                 HorizontalTextAlignment="Center"
                                 LineHeight="1.3"
-                                Text="⚠️ Este empleado NO tiene derecho a despensa. Registro autorizado manualmente."
+                                Text="⚠️ Este empleado NO tiene derecho a útiles escolares. Registro autorizado manualmente."
                                 TextColor="{StaticResource WarnAmber}" />
                         </Border>
 
