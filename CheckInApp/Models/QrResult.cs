@@ -37,6 +37,12 @@ namespace CheckInApp.Models
         public bool TieneDerechoAUtiles { get; set; }
         public bool RegistroForzado { get; set; }
 
+        // Padrón de rifa (una sola lista, sin niveles escolares)
+        public bool EsRifa { get; set; }
+
+        // Número de boleto consecutivo, asignado al confirmar asistencia (0 = sin boleto)
+        public int Boleto { get; set; }
+
         // Propiedades nuevas en QrResult.cs
         public int CantidadPaquetes { get; set; } = 1; // Por defecto 1 si no se especifica
         public string NivelEscolarTexto { get; set; } // Ej: "2 PRIMARIA" o "PREESCOLAR"
@@ -46,6 +52,7 @@ namespace CheckInApp.Models
         {
             get
             {
+                if (EsRifa) return "🎟️ EN LISTA DE RIFA";
                 if (AplicaPrimaria && AplicaPreescolar) return "🎒 PRIMARIA Y PREESCOLAR";
                 if (AplicaPrimaria) return "📚 PRIMARIA";
                 if (AplicaPreescolar) return "🖍️ PREESCOLAR";
