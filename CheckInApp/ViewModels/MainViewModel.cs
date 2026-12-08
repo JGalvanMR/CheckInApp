@@ -1210,7 +1210,10 @@ namespace CheckInApp.ViewModels
                     "🔷  JSON — Datos estructurados"
                 };
                 if (Invitados.Any(i => i.EsRifa))
+                {
                     opciones.Insert(0, "🎟️  Boletos (.xlsx) — Presentes con No. de boleto");
+                    opciones.Insert(1, "🔳  QR por boleto (.zip) — Un PNG por presente");
+                }
 
                 var formato = await Application.Current.MainPage.DisplayActionSheet(
                     "Selecciona el formato de exportación",
@@ -1225,6 +1228,7 @@ namespace CheckInApp.ViewModels
 
                 string archivo = formato switch
                 {
+                    var f when f.Contains("QR por boleto") => await GenerarQRBoletos(),
                     var f when f.Contains("Boletos") => await GenerarBoletos(),
                     var f when f.Contains("xlsx") || f.Contains("Excel") => await GenerarXLSX(),
                     var f when f.Contains("TXT") => await GenerarTXT(),
@@ -1241,6 +1245,40 @@ namespace CheckInApp.ViewModels
             }
             catch (Exception ex) { StatusMessage = $"❌ Error al exportar: {ex.Message}"; }
             finally { IsLoading = false; }
+        }
+
+        // Un PNG por boleto dentro de un ZIP. El QR codifica solo "RIFA-NNNN" (sin datos personales);
+        // el nombre del archivo lleva boleto y clave para poder repartirlos.
+        private async Task<string> GenerarQRBoletos()
+        {
+            var presentes = Invitados.Where(i => i.Asistio && i.EsRifa && i.Boleto > 0)
+                .OrderBy(i => i.Boleto)
+                .ToList();
+
+            if (presentes.Count == 0)
+            {
+                StatusMessage = "❌ Aún no hay boletos asignados";
+                return string.Empty;
+            }
+
+            var fecha = DateTime.Now;
+            return await Task.Run(() =>
+            {
+                var filePath = Path.Combine(FileSystem.CacheDirectory, $"QR_Boletos_Rifa_{fecha:yyyyMMdd_HHmm}.zip");
+                if (File.Exists(filePath)) File.Delete(filePath);
+
+                using var generador = new QRCoder.QRCodeGenerator();
+                using var zip = System.IO.Compression.ZipFile.Open(filePath, System.IO.Compression.ZipArchiveMode.Create);
+                foreach (var e in presentes)
+                {
+                    using var datos = generador.CreateQrCode($"RIFA-{e.Boleto:0000}", QRCoder.QRCodeGenerator.ECCLevel.Q);
+                    var png = new QRCoder.PngByteQRCode(datos).GetGraphic(20);
+                    var entrada = zip.CreateEntry($"Boleto_{e.Boleto:0000}_Clave_{e.Nomina}.png");
+                    using var salida = entrada.Open();
+                    salida.Write(png, 0, png.Length);
+                }
+                return filePath;
+            });
         }
 
         // Lista de presentes con su número de boleto (base para generar los QR)
