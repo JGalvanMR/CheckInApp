@@ -96,6 +96,13 @@ namespace CheckInApp.ViewModels
                     using var stream = await resultado.OpenReadAsync();
                     using var workbook = new XLWorkbook(stream);
 
+                    // Posada: TODO EL PERSONAL DE PLANTA (asistencia) + PARTICIPANTES (rifa)
+                    if (workbook.TryGetWorksheet("PARTICIPANTES", out _))
+                    {
+                        await CargarPadronPosada(workbook, resultado.FileName);
+                        return;
+                    }
+
                     // Formato padrón simple (rifa): una hoja con CLAVE / NOMBRE COMPLETO / PUESTO / DEPARTAMENTO
                     if (!workbook.TryGetWorksheet("TODO EL PERSONAL DE PLANTA", out _))
                     {
@@ -214,6 +221,110 @@ namespace CheckInApp.ViewModels
                 IsLoading = false;
             }
         }
+        // Posada: la hoja TODO EL PERSONAL DE PLANTA es la lista de asistencia (todos);
+        // la hoja PARTICIPANTES define quién recibe boleto de la rifa.
+        private async Task CargarPadronPosada(XLWorkbook workbook, string fileName)
+        {
+            if (!workbook.TryGetWorksheet("TODO EL PERSONAL DE PLANTA", out var hojaTodo))
+            {
+                StatusMessage = "❌ Falta la hoja TODO EL PERSONAL DE PLANTA";
+                return;
+            }
+            workbook.TryGetWorksheet("PARTICIPANTES", out var hojaPart);
+
+            static int ColPor(IXLRow enc, params string[] nombres)
+            {
+                var c = enc.CellsUsed().FirstOrDefault(x =>
+                    nombres.Any(n => x.GetString().Trim().Equals(n, StringComparison.OrdinalIgnoreCase)));
+                return c?.Address.ColumnNumber ?? 0;
+            }
+            static IXLRow Encabezado(IXLWorksheet h, string clave) =>
+                h.RowsUsed().FirstOrDefault(r => r.CellsUsed().Any(c => c.GetString().Trim().Equals(clave, StringComparison.OrdinalIgnoreCase)));
+            static string Limpia(string t) => Regex.Replace(t ?? "", @"\s+", " ").Trim();
+
+            // ── Participantes (CLAVE → puesto / nombre)
+            var encP = Encabezado(hojaPart, "CLAVE");
+            if (encP == null) { StatusMessage = "❌ La hoja PARTICIPANTES no tiene columna CLAVE"; return; }
+            int pClave = ColPor(encP, "CLAVE"), pNombre = ColPor(encP, "NOMBRE COMPLETO", "NOMBRE"),
+                pPuesto = ColPor(encP, "PUESTO"), pDepto = ColPor(encP, "DEPARTAMENTO");
+            var participantes = new Dictionary<int, (string Nombre, string Puesto, string Depto)>();
+            foreach (var row in hojaPart.RowsUsed().Where(r => r.RowNumber() > encP.RowNumber()))
+            {
+                if (!int.TryParse(row.Cell(pClave).GetFormattedString().Trim(), out int k)) continue;
+                participantes[k] = (
+                    pNombre > 0 ? Limpia(row.Cell(pNombre).GetString()) : "",
+                    pPuesto > 0 ? row.Cell(pPuesto).GetString().Trim() : "",
+                    pDepto > 0 ? row.Cell(pDepto).GetString().Trim() : "");
+            }
+
+            // ── Todo el personal (lista de asistencia)
+            var encT = Encabezado(hojaTodo, "NOMINA");
+            if (encT == null) { StatusMessage = "❌ La hoja TODO EL PERSONAL DE PLANTA no tiene columna NOMINA"; return; }
+            int tNomina = ColPor(encT, "NOMINA", "NÓMINA"), tCodigo = ColPor(encT, "CODIGO", "CÓDIGO"),
+                tBarras = ColPor(encT, "BARRAS", "CODIGO BARRAS", "CÓDIGO DE BARRAS"),
+                tNombre = ColPor(encT, "NOMBRE", "NOMBRE COMPLETO"), tDepto = ColPor(encT, "DEPARTAMENTO");
+            if (tNombre == 0) { StatusMessage = "❌ Falta la columna NOMBRE en TODO EL PERSONAL DE PLANTA"; return; }
+
+            var data = new List<QrResult>();
+            var vistas = new HashSet<int>();
+            int duplicadas = 0;
+            foreach (var row in hojaTodo.RowsUsed().Where(r => r.RowNumber() > encT.RowNumber()))
+            {
+                if (!int.TryParse(row.Cell(tNomina).GetFormattedString().Trim(), out int nomina)) continue;
+                var nombre = Limpia(row.Cell(tNombre).GetString());
+                if (string.IsNullOrWhiteSpace(nombre)) continue;
+                if (!vistas.Add(nomina)) { duplicadas++; continue; }
+
+                bool esPart = participantes.TryGetValue(nomina, out var p);
+                data.Add(new QrResult
+                {
+                    Nomina = nomina,
+                    Codigo = tCodigo > 0 ? row.Cell(tCodigo).GetString().Trim() : nomina.ToString(),
+                    CodigoBarras = tBarras > 0 ? row.Cell(tBarras).GetString().Trim() : nomina.ToString(),
+                    Nombre = nombre,
+                    Supervisor = esPart ? p.Puesto : "",
+                    Departamento = tDepto > 0 ? row.Cell(tDepto).GetString().Trim() : "",
+                    EsRifa = true,
+                    EsParticipante = esPart,
+                    TieneDerechoAUtiles = true,
+                    ExamenMedico = true,
+                    FileName = fileName,
+                    Timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                });
+            }
+
+            // Participantes que no aparecen en la lista general: se agregan para que no queden fuera
+            int agregados = 0;
+            foreach (var kv in participantes.Where(k => !vistas.Contains(k.Key)))
+            {
+                data.Add(new QrResult
+                {
+                    Nomina = kv.Key, Codigo = kv.Key.ToString(), CodigoBarras = kv.Key.ToString(),
+                    Nombre = kv.Value.Nombre, Supervisor = kv.Value.Puesto, Departamento = kv.Value.Depto,
+                    EsRifa = true, EsParticipante = true, TieneDerechoAUtiles = true, ExamenMedico = true,
+                    FileName = fileName, Timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                });
+                agregados++;
+            }
+
+            if (data.Count == 0) { StatusMessage = "❌ No se encontraron empleados válidos en el archivo"; return; }
+
+            _asistenciaFilePath = _asistenciaRifaPath;
+            await CargarAsistencia(data);
+            // Un boleto solo es válido para participantes
+            foreach (var e in data.Where(x => !x.EsParticipante)) e.Boleto = 0;
+
+            Invitados.Clear();
+            foreach (var item in data.OrderBy(i => i.Nombre))
+                Invitados.Add(item);
+
+            StatusMessage = $"✅ {Invitados.Count} empleados cargados | {data.Count(x => x.EsParticipante)} participan en la rifa" +
+                            (agregados > 0 ? $" | {agregados} participante(s) no estaban en la lista general" : "") +
+                            (duplicadas > 0 ? $" | {duplicadas} duplicada(s) omitida(s)" : "");
+            ActualizarEstadisticas();
+            FiltrarInvitados();
+        }
+
         // Padrón de una sola hoja para la rifa: la CLAVE (nómina) es lo que codifica la credencial.
         // Usa su propio archivo de asistencia para no mezclarse con el de útiles.
         private async Task CargarPadronRifa(XLWorkbook workbook, string fileName)
@@ -274,6 +385,7 @@ namespace CheckInApp.ViewModels
                     Supervisor = colPuesto > 0 ? row.Cell(colPuesto).GetString().Trim() : "",
                     Departamento = colDepto > 0 ? row.Cell(colDepto).GetString().Trim() : "",
                     EsRifa = true,
+                    EsParticipante = true,
                     TieneDerechoAUtiles = true,   // todos están en lista: sin alertas de "sin derecho"
                     ExamenMedico = true,
                     FileName = fileName,
@@ -813,7 +925,9 @@ namespace CheckInApp.ViewModels
 
                     //StatusMessage = $"✅ {empleado.Nombre} | {empleado.Departamento} | ÚTILES: {detalleNivel}";
                     StatusMessage = empleado.EsRifa
-                        ? $"✅ Asistencia confirmada: {empleado.Nombre} | Boleto No. {empleado.Boleto}"
+                        ? (empleado.EsParticipante
+                            ? $"✅ Asistencia confirmada: {empleado.Nombre} | Boleto No. {empleado.Boleto}"
+                            : $"✅ Asistencia confirmada: {empleado.Nombre} | NO participa en la rifa")
                         : $"✅ {empleado.Nombre} | Entregar: {empleado.CantidadPaquetes} paquete(s) de {detalleNivel}";
                 }
                 #endregion
@@ -1054,7 +1168,7 @@ namespace CheckInApp.ViewModels
         // Boleto consecutivo en orden de llegada; nunca reutiliza un número ya asignado.
         private void AsignarBoleto(QrResult empleado)
         {
-            if (!empleado.EsRifa || empleado.Boleto > 0) return;
+            if (!empleado.EsRifa || !empleado.EsParticipante || empleado.Boleto > 0) return;
             empleado.Boleto = (Invitados.Count == 0 ? 0 : Invitados.Max(i => i.Boleto)) + 1;
         }
 
@@ -1213,6 +1327,8 @@ namespace CheckInApp.ViewModels
                 {
                     opciones.Insert(0, "🎟️  Boletos (.xlsx) — Presentes con No. de boleto");
                     opciones.Insert(1, "🔳  QR por boleto (.zip) — Un PNG por presente");
+                    opciones.Insert(2, "🌐  Participantes con boleto (.csv) — Para cargar en la web");
+                    opciones.Insert(3, "📋  Asistencia Posada (.csv) — Lista completa de asistencia");
                 }
 
                 var formato = await Application.Current.MainPage.DisplayActionSheet(
@@ -1228,6 +1344,8 @@ namespace CheckInApp.ViewModels
 
                 string archivo = formato switch
                 {
+                    var f when f.Contains("Participantes con boleto") => await GenerarCsvWeb(),
+                    var f when f.Contains("Asistencia Posada") => await GenerarCsvPosada(),
                     var f when f.Contains("QR por boleto") => await GenerarQRBoletos(),
                     var f when f.Contains("Boletos") => await GenerarBoletos(),
                     var f when f.Contains("xlsx") || f.Contains("Excel") => await GenerarXLSX(),
@@ -1281,10 +1399,48 @@ namespace CheckInApp.ViewModels
             });
         }
 
+        private static string Csv(string v)
+        {
+            v ??= "";
+            return v.Contains(",") || v.Contains("\"") || v.Contains("\n") ? "\"" + v.Replace("\"", "\"\"") + "\"" : v;
+        }
+
+        // CSV para cargar en el panel de la web: solo participantes presentes con boleto
+        private async Task<string> GenerarCsvWeb()
+        {
+            var lista = Invitados.Where(i => i.Asistio && i.EsRifa && i.EsParticipante && i.Boleto > 0)
+                .OrderBy(i => i.Boleto).ToList();
+            if (lista.Count == 0) { StatusMessage = "❌ Aún no hay boletos asignados"; return string.Empty; }
+
+            var sb = new StringBuilder();
+            sb.AppendLine("nomina,nombre,departamento,boleto,hora_registro");
+            foreach (var e in lista)
+                sb.AppendLine($"{e.Nomina},{Csv(e.Nombre)},{Csv(e.Departamento)},{e.Boleto},{e.HoraCheckIn:yyyy-MM-dd HH:mm:ss}");
+
+            var filePath = Path.Combine(FileSystem.CacheDirectory, $"Participantes_Boletos_{DateTime.Now:yyyyMMdd_HHmm}.csv");
+            await File.WriteAllTextAsync(filePath, sb.ToString(), new UTF8Encoding(true));
+            return filePath;
+        }
+
+        // CSV con la lista completa de asistencia a la Posada (presentes y ausentes)
+        private async Task<string> GenerarCsvPosada()
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("nomina,nombre,departamento,asistio,hora_registro,participa_rifa,boleto");
+            foreach (var e in Invitados.OrderBy(i => i.Nombre))
+                sb.AppendLine($"{e.Nomina},{Csv(e.Nombre)},{Csv(e.Departamento)},{(e.Asistio ? "SI" : "NO")}," +
+                              $"{(e.Asistio ? e.HoraCheckIn?.ToString("yyyy-MM-dd HH:mm:ss") : "")}," +
+                              $"{(e.EsParticipante ? "SI" : "NO")},{(e.Boleto > 0 ? e.Boleto.ToString() : "")}");
+
+            var filePath = Path.Combine(FileSystem.CacheDirectory, $"Asistencia_Posada_{DateTime.Now:yyyyMMdd_HHmm}.csv");
+            await File.WriteAllTextAsync(filePath, sb.ToString(), new UTF8Encoding(true));
+            return filePath;
+        }
+
         // Lista de presentes con su número de boleto (base para generar los QR)
         private async Task<string> GenerarBoletos()
         {
-            var presentes = Invitados.Where(i => i.Asistio && i.EsRifa)
+            var presentes = Invitados.Where(i => i.Asistio && i.EsRifa && i.EsParticipante)
                 .OrderBy(i => i.Boleto == 0 ? int.MaxValue : i.Boleto)
                 .ThenBy(i => i.HoraCheckIn)
                 .ToList();

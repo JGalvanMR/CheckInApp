@@ -40,6 +40,9 @@ namespace CheckInApp.Models
         // Padrón de rifa (una sola lista, sin niveles escolares)
         public bool EsRifa { get; set; }
 
+        // En la hoja PARTICIPANTES: recibe boleto. Si es false, solo se registra su asistencia a la Posada.
+        public bool EsParticipante { get; set; }
+
         // Número de boleto consecutivo, asignado al confirmar asistencia (0 = sin boleto)
         public int Boleto { get; set; }
 
@@ -52,7 +55,7 @@ namespace CheckInApp.Models
         {
             get
             {
-                if (EsRifa) return "🎟️ EN LISTA DE RIFA";
+                if (EsRifa) return EsParticipante ? "🎟️ PARTICIPA EN LA RIFA" : "🎉 ASISTE · NO PARTICIPA EN RIFA";
                 if (AplicaPrimaria && AplicaPreescolar) return "🎒 PRIMARIA Y PREESCOLAR";
                 if (AplicaPrimaria) return "📚 PRIMARIA";
                 if (AplicaPreescolar) return "🖍️ PREESCOLAR";
