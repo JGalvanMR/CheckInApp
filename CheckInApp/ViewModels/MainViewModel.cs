@@ -1437,6 +1437,8 @@ namespace CheckInApp.ViewModels
                     "📄  CSV — Datos para análisis",
                     "🔷  JSON — Datos estructurados"
                 };
+                if (Invitados.Any(i => !string.IsNullOrEmpty(i.Entrega)))
+                    opciones.Insert(0, "🧣  Entrega RH (.xlsx) — Lista con columna RECIBIDO");
                 if (Invitados.Any(i => i.EsRifa))
                 {
                     opciones.Insert(0, "🎟️  Boletos (.xlsx) — Presentes con No. de boleto");
@@ -1459,6 +1461,7 @@ namespace CheckInApp.ViewModels
 
                 string archivo = formato switch
                 {
+                    var f when f.Contains("Entrega RH") => await GenerarReporteEntrega(),
                     var f when f.Contains("Lector (A / B)") => await ConfigurarLectorMenu(),
                     var f when f.Contains("Participantes con boleto") => await GenerarCsvWeb(),
                     var f when f.Contains("Asistencia Posada") => await GenerarCsvPosada(),
@@ -1479,6 +1482,48 @@ namespace CheckInApp.ViewModels
             }
             catch (Exception ex) { StatusMessage = $"❌ Error al exportar: {ex.Message}"; }
             finally { IsLoading = false; }
+        }
+
+        // Mismo formato del archivo de RH (CLAVE, NOMBRE, PUESTO, ENTREGA, RECIBIDO) con RECIBIDO = SI
+        // para quienes ya recogieron, más la hora de entrega. Incluye a todos los de la lista.
+        private async Task<string> GenerarReporteEntrega()
+        {
+            var lista = Invitados.Where(i => !string.IsNullOrEmpty(i.Entrega)).OrderBy(i => i.Nomina).ToList();
+            var fecha = DateTime.Now;
+            return await Task.Run(() =>
+            {
+                using var wb = new XLWorkbook();
+                var ws = wb.Worksheets.Add("Lista Final GAB");
+                string[] enc = { "CLAVE", "NOMBRE", "PUESTO", "ENTREGA", "RECIBIDO", "HORA DE ENTREGA" };
+                for (int c = 0; c < enc.Length; c++)
+                {
+                    var cell = ws.Cell(1, c + 1);
+                    cell.Value = enc[c];
+                    cell.Style.Font.Bold = true;
+                    cell.Style.Font.FontColor = XLColor.White;
+                    cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#0F2E4D");
+                }
+
+                int r = 2;
+                foreach (var e in lista)
+                {
+                    ws.Cell(r, 1).Value = e.Nomina;
+                    ws.Cell(r, 2).Value = e.Nombre;
+                    ws.Cell(r, 3).Value = e.Supervisor;
+                    ws.Cell(r, 4).Value = e.Entrega;
+                    ws.Cell(r, 5).Value = e.Asistio ? "SI" : "";
+                    ws.Cell(r, 6).Value = e.Asistio ? e.HoraCheckIn?.ToString("yyyy-MM-dd HH:mm:ss") ?? "" : "";
+                    r++;
+                }
+
+                ws.SheetView.FreezeRows(1);
+                ws.Range(1, 1, r - 1, enc.Length).SetAutoFilter();
+                ws.Columns().AdjustToContents();
+
+                var filePath = Path.Combine(FileSystem.CacheDirectory, $"Entrega_Cobijas_{fecha:yyyyMMdd_HHmm}.xlsx");
+                wb.SaveAs(filePath);
+                return filePath;
+            });
         }
 
         private async Task<string> ConfigurarLectorMenu()
