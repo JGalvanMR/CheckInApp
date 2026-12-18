@@ -26,6 +26,7 @@ namespace CheckInApp.ViewModels
         private string _asistenciaFilePath;
         private readonly string _asistenciaUtilesPath;
         private readonly string _asistenciaRifaPath;
+        private readonly string _asistenciaCobijasPath;
 
         [ObservableProperty] private ObservableCollection<QrResult> invitados;
         [ObservableProperty] private ObservableCollection<QrResult> invitadosFiltrados;
@@ -47,6 +48,7 @@ namespace CheckInApp.ViewModels
             _dataFilePath = Path.Combine(FileSystem.AppDataDirectory, "invitados.json");
             _asistenciaUtilesPath = Path.Combine(FileSystem.AppDataDirectory, "asistencia.json");
             _asistenciaRifaPath = Path.Combine(FileSystem.AppDataDirectory, "asistencia_rifa.json");
+            _asistenciaCobijasPath = Path.Combine(FileSystem.AppDataDirectory, "asistencia_cobijas.json");
             _asistenciaFilePath = _asistenciaUtilesPath;
 
             Invitados = new ObservableCollection<QrResult>();
@@ -95,6 +97,13 @@ namespace CheckInApp.ViewModels
                 {
                     using var stream = await resultado.OpenReadAsync();
                     using var workbook = new XLWorkbook(stream);
+
+                    // Entrega de cobijas: una hoja con CLAVE / NOMBRE / PUESTO / ENTREGA
+                    if (!workbook.TryGetWorksheet("PARTICIPANTES", out _) && EsPadronEntrega(workbook))
+                    {
+                        await CargarPadronEntrega(workbook, resultado.FileName);
+                        return;
+                    }
 
                     // Posada: TODO EL PERSONAL DE PLANTA (asistencia) + PARTICIPANTES (rifa)
                     if (workbook.TryGetWorksheet("PARTICIPANTES", out _))
@@ -323,6 +332,73 @@ namespace CheckInApp.ViewModels
                             (duplicadas > 0 ? $" | {duplicadas} duplicada(s) omitida(s)" : "");
             ActualizarEstadisticas();
             FiltrarInvitados();
+            await AsegurarLectorAsync();
+            if (LectorActual != "") StatusMessage += $" | {TextoLector}";
+        }
+
+        private static bool EsPadronEntrega(XLWorkbook workbook)
+        {
+            var hoja = workbook.Worksheets.FirstOrDefault();
+            var enc = hoja?.RowsUsed().FirstOrDefault(r =>
+                r.CellsUsed().Any(c => c.GetString().Trim().Equals("CLAVE", StringComparison.OrdinalIgnoreCase)));
+            return enc != null && enc.CellsUsed().Any(c => c.GetString().Trim().Equals("ENTREGA", StringComparison.OrdinalIgnoreCase));
+        }
+
+        // Entrega de artículos (cobijas): CLAVE / NOMBRE / PUESTO / ENTREGA. La credencial codifica la CLAVE.
+        // Sin boletos ni lectores A/B; usa su propio archivo de asistencia para no mezclarse con útiles ni rifa.
+        private async Task CargarPadronEntrega(XLWorkbook workbook, string fileName)
+        {
+            var hoja = workbook.Worksheets.First();
+            var enc = hoja.RowsUsed().First(r =>
+                r.CellsUsed().Any(c => c.GetString().Trim().Equals("CLAVE", StringComparison.OrdinalIgnoreCase)));
+            int Col(params string[] nombres) =>
+                enc.CellsUsed().FirstOrDefault(x => nombres.Any(n => x.GetString().Trim().Equals(n, StringComparison.OrdinalIgnoreCase)))?.Address.ColumnNumber ?? 0;
+
+            int colClave = Col("CLAVE"), colNombre = Col("NOMBRE COMPLETO", "NOMBRE"),
+                colPuesto = Col("PUESTO"), colEntrega = Col("ENTREGA");
+            if (colNombre == 0) { StatusMessage = "❌ Formato no reconocido: falta la columna NOMBRE"; return; }
+
+            var data = new List<QrResult>();
+            var vistas = new HashSet<int>();
+            int duplicadas = 0;
+            foreach (var row in hoja.RowsUsed().Where(r => r.RowNumber() > enc.RowNumber()))
+            {
+                if (!int.TryParse(row.Cell(colClave).GetFormattedString().Trim(), out int clave)) continue;
+                var nombre = Regex.Replace(row.Cell(colNombre).GetString() ?? "", @"\s+", " ").Trim();
+                if (string.IsNullOrWhiteSpace(nombre)) continue;
+                if (!vistas.Add(clave)) { duplicadas++; continue; }
+
+                var entrega = Regex.Replace(row.Cell(colEntrega).GetString() ?? "", @"\s+", " ").Trim().ToUpperInvariant();
+                data.Add(new QrResult
+                {
+                    Nomina = clave,
+                    Codigo = clave.ToString(),
+                    CodigoBarras = clave.ToString(),
+                    Nombre = nombre,
+                    Supervisor = colPuesto > 0 ? row.Cell(colPuesto).GetString().Trim() : "",
+                    Departamento = colPuesto > 0 ? row.Cell(colPuesto).GetString().Trim() : "",
+                    Entrega = string.IsNullOrEmpty(entrega) ? "COBIJA" : entrega,
+                    TieneDerechoAUtiles = true,   // todos están en lista: sin alertas de "sin derecho"
+                    ExamenMedico = true,
+                    CantidadPaquetes = 1,
+                    FileName = fileName,
+                    Timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                });
+            }
+
+            if (data.Count == 0) { StatusMessage = "❌ No se encontraron empleados válidos en el archivo"; return; }
+
+            _asistenciaFilePath = _asistenciaCobijasPath;
+            await CargarAsistencia(data);
+
+            Invitados.Clear();
+            foreach (var item in data.OrderBy(i => i.Nombre))
+                Invitados.Add(item);
+
+            StatusMessage = $"✅ {Invitados.Count} empleados cargados (entrega de cobijas) | {data.Count(x => x.Asistio)} ya entregadas" +
+                            (duplicadas > 0 ? $" | {duplicadas} clave(s) duplicada(s) omitida(s)" : "");
+            ActualizarEstadisticas();
+            FiltrarInvitados();
         }
 
         // Padrón de una sola hoja para la rifa: la CLAVE (nómina) es lo que codifica la credencial.
@@ -410,6 +486,8 @@ namespace CheckInApp.ViewModels
                             (duplicadas > 0 ? $" | {duplicadas} clave(s) duplicada(s) omitida(s)" : "");
             ActualizarEstadisticas();
             FiltrarInvitados();
+            await AsegurarLectorAsync();
+            if (LectorActual != "") StatusMessage += $" | {TextoLector}";
         }
 
         private async Task CargarExcelDESPENSA()
@@ -854,12 +932,12 @@ namespace CheckInApp.ViewModels
 
                     await Application.Current.MainPage.DisplayAlert(
                        "⚠️ REGISTRO DUPLICADO",
-                       (empleado.EsRifa ? "El empleado ya confirmó su asistencia:" : "El empleado ya recogió sus útiles escolares:") + "\n\n" +
+                       (!string.IsNullOrEmpty(empleado.Entrega) ? $"El empleado ya recibió su {empleado.Entrega.ToLower()}:" : empleado.EsRifa ? "El empleado ya confirmó su asistencia:" : "El empleado ya recogió sus útiles escolares:") + "\n\n" +
                        $"👤 {empleado.Nombre}\n" +
                        $"🏢 {empleado.Departamento}\n" +
                        $"📋 Nómina: {empleado.Nomina}\n" +
                        $"🕐 Hora de registro: {empleado.HoraCheckIn:HH:mm:ss}\n\n" +
-                       (empleado.EsRifa ? "Ya está registrado." : "No se permite doble entrega."),
+                       (!string.IsNullOrEmpty(empleado.Entrega) ? "No se permite doble entrega." : empleado.EsRifa ? "Ya está registrado." : "No se permite doble entrega."),
                        "ENTENDIDO");
 
                     StatusMessage = $"⚠️ DUPLICADO: {empleado.Nombre} ya registró a las {empleado.HoraCheckIn:HH:mm:ss}";
@@ -913,6 +991,7 @@ namespace CheckInApp.ViewModels
                     // SI TIENE DERECHO (Aquí entra tu empleado de Preescolar correctamente)
                     empleado.Asistio = true;
                     empleado.HoraCheckIn = DateTime.Now;
+                    if (empleado.EsRifa && empleado.EsParticipante && empleado.Boleto == 0) await AsegurarLectorAsync();
                     AsignarBoleto(empleado);
 
                     await GuardarAsistencia();
@@ -924,7 +1003,9 @@ namespace CheckInApp.ViewModels
                     else if (esPreescolar) detalleNivel = "PREESCOLAR";
 
                     //StatusMessage = $"✅ {empleado.Nombre} | {empleado.Departamento} | ÚTILES: {detalleNivel}";
-                    StatusMessage = empleado.EsRifa
+                    StatusMessage = !string.IsNullOrEmpty(empleado.Entrega)
+                        ? $"✅ {empleado.Nombre} | Entregar: 1 {empleado.Entrega}"
+                        : empleado.EsRifa
                         ? (empleado.EsParticipante
                             ? $"✅ Asistencia confirmada: {empleado.Nombre} | Boleto No. {empleado.Boleto}"
                             : $"✅ Asistencia confirmada: {empleado.Nombre} | NO participa en la rifa")
@@ -1169,7 +1250,40 @@ namespace CheckInApp.ViewModels
         private void AsignarBoleto(QrResult empleado)
         {
             if (!empleado.EsRifa || !empleado.EsParticipante || empleado.Boleto > 0) return;
-            empleado.Boleto = (Invitados.Count == 0 ? 0 : Invitados.Max(i => i.Boleto)) + 1;
+            var n = (Invitados.Count == 0 ? 0 : Invitados.Max(i => i.Boleto)) + 1;
+            // Con dos lectores: A usa solo impares y B solo pares, así nunca se repite un número entre equipos.
+            int paridad = LectorActual == "A" ? 1 : LectorActual == "B" ? 0 : -1;
+            if (paridad >= 0) while (n % 2 != paridad) n++;
+            empleado.Boleto = n;
+        }
+
+        // ── Configuración de lectores (1 o 2 equipos registrando al mismo tiempo) ──
+        private const string PrefLector = "rifa_lector"; // "U" único, "A" impares, "B" pares
+        private string LectorActual => Preferences.Default.Get(PrefLector, "");
+        private string SufijoLector => LectorActual == "A" || LectorActual == "B" ? "_Lector" + LectorActual : "";
+        private string TextoLector => LectorActual == "A" ? "Lector A (boletos impares)"
+                                   : LectorActual == "B" ? "Lector B (boletos pares)"
+                                   : LectorActual == "U" ? "Lector único" : "";
+
+        private async Task<bool> AsegurarLectorAsync(bool permitirCancelar = false)
+        {
+            if (!permitirCancelar && LectorActual != "") return true;
+            const string oU = "Un solo lector (boletos 1, 2, 3…)";
+            const string oA = "Lector A (boletos impares: 1, 3, 5…)";
+            const string oB = "Lector B (boletos pares: 2, 4, 6…)";
+            while (true)
+            {
+                var r = await Application.Current.MainPage.DisplayActionSheet(
+                    "¿Cuántos lectores registrarán asistencia a la vez? Elige cuál es ESTE equipo",
+                    permitirCancelar ? "Cancelar" : null, null, oU, oA, oB);
+                if (r == oU) Preferences.Default.Set(PrefLector, "U");
+                else if (r == oA) Preferences.Default.Set(PrefLector, "A");
+                else if (r == oB) Preferences.Default.Set(PrefLector, "B");
+                else if (permitirCancelar) return false;
+                else continue;
+                StatusMessage = $"✅ Configurado: {TextoLector}";
+                return true;
+            }
         }
 
         private async Task CargarAsistencia(List<QrResult> lista)
@@ -1329,6 +1443,7 @@ namespace CheckInApp.ViewModels
                     opciones.Insert(1, "🔳  QR por boleto (.zip) — Un PNG por presente");
                     opciones.Insert(2, "🌐  Participantes con boleto (.csv) — Para cargar en la web");
                     opciones.Insert(3, "📋  Asistencia Posada (.csv) — Lista completa de asistencia");
+                    opciones.Insert(4, $"🔀  Lector (A / B) — Configurar este equipo{(LectorActual != "" ? " [actual: " + TextoLector + "]" : "")}");
                 }
 
                 var formato = await Application.Current.MainPage.DisplayActionSheet(
@@ -1344,6 +1459,7 @@ namespace CheckInApp.ViewModels
 
                 string archivo = formato switch
                 {
+                    var f when f.Contains("Lector (A / B)") => await ConfigurarLectorMenu(),
                     var f when f.Contains("Participantes con boleto") => await GenerarCsvWeb(),
                     var f when f.Contains("Asistencia Posada") => await GenerarCsvPosada(),
                     var f when f.Contains("QR por boleto") => await GenerarQRBoletos(),
@@ -1365,6 +1481,12 @@ namespace CheckInApp.ViewModels
             finally { IsLoading = false; }
         }
 
+        private async Task<string> ConfigurarLectorMenu()
+        {
+            await AsegurarLectorAsync(true);
+            return string.Empty;
+        }
+
         // Un PNG por boleto dentro de un ZIP. El QR codifica solo "RIFA-NNNN" (sin datos personales);
         // el nombre del archivo lleva boleto y clave para poder repartirlos.
         private async Task<string> GenerarQRBoletos()
@@ -1382,7 +1504,7 @@ namespace CheckInApp.ViewModels
             var fecha = DateTime.Now;
             return await Task.Run(() =>
             {
-                var filePath = Path.Combine(FileSystem.CacheDirectory, $"QR_Boletos_Rifa_{fecha:yyyyMMdd_HHmm}.zip");
+                var filePath = Path.Combine(FileSystem.CacheDirectory, $"QR_Boletos_Rifa{SufijoLector}_{fecha:yyyyMMdd_HHmm}.zip");
                 if (File.Exists(filePath)) File.Delete(filePath);
 
                 using var generador = new QRCoder.QRCodeGenerator();
@@ -1417,7 +1539,7 @@ namespace CheckInApp.ViewModels
             foreach (var e in lista)
                 sb.AppendLine($"{e.Nomina},{Csv(e.Nombre)},{Csv(e.Departamento)},{e.Boleto},{e.HoraCheckIn:yyyy-MM-dd HH:mm:ss}");
 
-            var filePath = Path.Combine(FileSystem.CacheDirectory, $"Participantes_Boletos_{DateTime.Now:yyyyMMdd_HHmm}.csv");
+            var filePath = Path.Combine(FileSystem.CacheDirectory, $"Participantes_Boletos{SufijoLector}_{DateTime.Now:yyyyMMdd_HHmm}.csv");
             await File.WriteAllTextAsync(filePath, sb.ToString(), new UTF8Encoding(true));
             return filePath;
         }
@@ -1432,7 +1554,7 @@ namespace CheckInApp.ViewModels
                               $"{(e.Asistio ? e.HoraCheckIn?.ToString("yyyy-MM-dd HH:mm:ss") : "")}," +
                               $"{(e.EsParticipante ? "SI" : "NO")},{(e.Boleto > 0 ? e.Boleto.ToString() : "")}");
 
-            var filePath = Path.Combine(FileSystem.CacheDirectory, $"Asistencia_Posada_{DateTime.Now:yyyyMMdd_HHmm}.csv");
+            var filePath = Path.Combine(FileSystem.CacheDirectory, $"Asistencia_Posada{SufijoLector}_{DateTime.Now:yyyyMMdd_HHmm}.csv");
             await File.WriteAllTextAsync(filePath, sb.ToString(), new UTF8Encoding(true));
             return filePath;
         }
@@ -1482,7 +1604,7 @@ namespace CheckInApp.ViewModels
                 ws.Range(1, 1, r - 1, enc.Length).SetAutoFilter();
                 ws.Columns().AdjustToContents();
 
-                var filePath = Path.Combine(FileSystem.CacheDirectory, $"Boletos_Rifa_{fecha:yyyyMMdd_HHmm}.xlsx");
+                var filePath = Path.Combine(FileSystem.CacheDirectory, $"Boletos_Rifa{SufijoLector}_{fecha:yyyyMMdd_HHmm}.xlsx");
                 wb.SaveAs(filePath);
                 return filePath;
             });

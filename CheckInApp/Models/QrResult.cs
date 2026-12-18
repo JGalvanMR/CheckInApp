@@ -40,6 +40,9 @@ namespace CheckInApp.Models
         // Padrón de rifa (una sola lista, sin niveles escolares)
         public bool EsRifa { get; set; }
 
+        // Entrega de artículos (ej. "COBIJA"): si tiene valor, el registro es una entrega, no rifa ni útiles.
+        public string Entrega { get; set; }
+
         // En la hoja PARTICIPANTES: recibe boleto. Si es false, solo se registra su asistencia a la Posada.
         public bool EsParticipante { get; set; }
 
@@ -55,6 +58,7 @@ namespace CheckInApp.Models
         {
             get
             {
+                if (!string.IsNullOrEmpty(Entrega)) return "🧣 ENTREGA: " + Entrega;
                 if (EsRifa) return EsParticipante ? "🎟️ PARTICIPA EN LA RIFA" : "🎉 ASISTE · NO PARTICIPA EN RIFA";
                 if (AplicaPrimaria && AplicaPreescolar) return "🎒 PRIMARIA Y PREESCOLAR";
                 if (AplicaPrimaria) return "📚 PRIMARIA";
