@@ -15,8 +15,8 @@
 
 		<ApplicationId>com.mrlucky.checkinapp</ApplicationId>
 
-		<ApplicationDisplayVersion>2.3</ApplicationDisplayVersion>
-		<ApplicationVersion>23</ApplicationVersion>
+		<ApplicationDisplayVersion>2.4</ApplicationDisplayVersion>
+		<ApplicationVersion>24</ApplicationVersion>
 
 		<WindowsPackageType>None</WindowsPackageType>
 
@@ -36,8 +36,8 @@
 		<AndroidSigningStorePass>GABIRA</AndroidSigningStorePass>
 		<AndroidSigningKeyAlias>GABIRA</AndroidSigningKeyAlias>
 		<AndroidSigningKeyPass>GABIRA</AndroidSigningKeyPass>
-		<ApplicationDisplayVersion>2.3</ApplicationDisplayVersion>
-		<ApplicationVersion>23</ApplicationVersion>
+		<ApplicationDisplayVersion>2.4</ApplicationDisplayVersion>
+		<ApplicationVersion>24</ApplicationVersion>
 	</PropertyGroup>
 
 	<PropertyGroup Condition="'$(Configuration)|$(TargetFramework)|$(Platform)'=='Debug|net9.0-android|AnyCPU'">
@@ -45,8 +45,8 @@
 		<AndroidSigningStorePass>GABIRA</AndroidSigningStorePass>
 		<AndroidSigningKeyAlias>GABIRA</AndroidSigningKeyAlias>
 		<AndroidSigningKeyPass>GABIRA</AndroidSigningKeyPass>
-		<ApplicationDisplayVersion>2.3</ApplicationDisplayVersion>
-		<ApplicationVersion>23</ApplicationVersion>
+		<ApplicationDisplayVersion>2.4</ApplicationDisplayVersion>
+		<ApplicationVersion>24</ApplicationVersion>
 	</PropertyGroup>
 
 	<!--<PropertyGroup Condition="'$(Configuration)|$(TargetFramework)|$(Platform)'=='Debug|net9.0-maccatalyst|AnyCPU'"></PropertyGroup>

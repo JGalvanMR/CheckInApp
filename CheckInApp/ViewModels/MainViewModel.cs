@@ -27,6 +27,7 @@ namespace CheckInApp.ViewModels
         private readonly string _asistenciaUtilesPath;
         private readonly string _asistenciaRifaPath;
         private readonly string _asistenciaCobijasPath;
+        private readonly string _asistenciaDespensaPath;
 
         [ObservableProperty] private ObservableCollection<QrResult> invitados;
         [ObservableProperty] private ObservableCollection<QrResult> invitadosFiltrados;
@@ -49,6 +50,7 @@ namespace CheckInApp.ViewModels
             _asistenciaUtilesPath = Path.Combine(FileSystem.AppDataDirectory, "asistencia.json");
             _asistenciaRifaPath = Path.Combine(FileSystem.AppDataDirectory, "asistencia_rifa.json");
             _asistenciaCobijasPath = Path.Combine(FileSystem.AppDataDirectory, "asistencia_cobijas.json");
+            _asistenciaDespensaPath = Path.Combine(FileSystem.AppDataDirectory, "asistencia_despensa.json");
             _asistenciaFilePath = _asistenciaUtilesPath;
 
             Invitados = new ObservableCollection<QrResult>();
@@ -97,6 +99,13 @@ namespace CheckInApp.ViewModels
                 {
                     using var stream = await resultado.OpenReadAsync();
                     using var workbook = new XLWorkbook(stream);
+
+                    // Despensa: TODO EL PERSONAL + CON DERECHO A DESPENSA
+                    if (Hoja(workbook, "CON DERECHO A DESPENSA") != null)
+                    {
+                        await CargarPadronDespensa(workbook, resultado.FileName);
+                        return;
+                    }
 
                     // Entrega de cobijas: una hoja con CLAVE / NOMBRE / PUESTO / ENTREGA
                     if (!workbook.TryGetWorksheet("PARTICIPANTES", out _) && EsPadronEntrega(workbook))
@@ -334,6 +343,78 @@ namespace CheckInApp.ViewModels
             FiltrarInvitados();
             await AsegurarLectorAsync();
             if (LectorActual != "") StatusMessage += $" | {TextoLector}";
+        }
+
+        // Los archivos de RH suelen traer espacios al final del nombre de la hoja
+        private static IXLWorksheet Hoja(XLWorkbook workbook, string nombre) =>
+            workbook.Worksheets.FirstOrDefault(h => h.Name.Trim().Equals(nombre, StringComparison.OrdinalIgnoreCase));
+
+        // Despensa: la lista general permite identificar a cualquiera; "CON DERECHO A DESPENSA" define a quién
+        // se le entrega. "PARA RETENER DESPENSA" (opcional) marca examen médico pendiente. Sin boletos.
+        private async Task CargarPadronDespensa(XLWorkbook workbook, string fileName)
+        {
+            var hojaTodo = workbook.Worksheets.FirstOrDefault(h =>
+                h.Name.Trim().StartsWith("TODO EL PERSONAL", StringComparison.OrdinalIgnoreCase));
+            if (hojaTodo == null) { StatusMessage = "❌ Falta la hoja TODO EL PERSONAL"; return; }
+
+            // Filas de una hoja, ubicando las columnas por nombre de encabezado (null = sin encabezado NOMINA)
+            static List<(int Nomina, string Codigo, string Barras, string Nombre, string Depto)> Leer(IXLWorksheet h)
+            {
+                var enc = h.RowsUsed().FirstOrDefault(r => r.CellsUsed().Any(c => c.GetString().Trim().Equals("NOMINA", StringComparison.OrdinalIgnoreCase)));
+                if (enc == null) return null;
+                int Col(string n) => enc.CellsUsed().FirstOrDefault(x => x.GetString().Trim().Equals(n, StringComparison.OrdinalIgnoreCase))?.Address.ColumnNumber ?? 0;
+                int cNomina = Col("NOMINA"), cCodigo = Col("CODIGO"), cBarras = Col("BARRAS"), cNombre = Col("NOMBRE"), cDepto = Col("DEPARTAMENTO");
+                var filas = new List<(int, string, string, string, string)>();
+                foreach (var row in h.RowsUsed().Where(r => r.RowNumber() > enc.RowNumber()))
+                {
+                    if (!int.TryParse(row.Cell(cNomina).GetFormattedString().Trim(), out int nomina)) continue;
+                    string Texto(int c) => c > 0 ? Regex.Replace(row.Cell(c).GetFormattedString(), @"\s+", " ").Trim() : "";
+                    filas.Add((nomina, Texto(cCodigo), Texto(cBarras), Texto(cNombre), Texto(cDepto)));
+                }
+                return filas;
+            }
+
+            var todos = Leer(hojaTodo);
+            var derecho = Leer(Hoja(workbook, "CON DERECHO A DESPENSA"));
+            var hojaRet = Hoja(workbook, "PARA RETENER DESPENSA");
+            var retener = hojaRet != null ? Leer(hojaRet) : new();
+            if (todos == null || derecho == null || retener == null) { StatusMessage = "❌ Formato no reconocido: falta la columna NOMINA"; return; }
+
+            var conRetencion = retener.Select(x => x.Nomina).ToHashSet();
+            var conDerecho = derecho.Select(x => x.Nomina).Concat(conRetencion).ToHashSet();
+
+            // Quien tiene derecho pero no está en la lista general también se agrega
+            var data = todos.Concat(derecho).Concat(retener)
+                .Where(x => !string.IsNullOrWhiteSpace(x.Nombre))
+                .DistinctBy(x => x.Nomina)
+                .Select(x => new QrResult
+                {
+                    Nomina = x.Nomina,
+                    Codigo = x.Codigo,
+                    CodigoBarras = x.Barras,
+                    Nombre = x.Nombre,
+                    Departamento = x.Depto,
+                    Entrega = "DESPENSA",
+                    TieneDerechoADespensa = conDerecho.Contains(x.Nomina),
+                    TieneDerechoAUtiles = conDerecho.Contains(x.Nomina), // color y alerta del panel
+                    ExamenMedico = !conRetencion.Contains(x.Nomina),
+                    RetencionPendiente = conRetencion.Contains(x.Nomina),
+                    FileName = fileName,
+                    Timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                }).ToList();
+
+            if (data.Count == 0) { StatusMessage = "❌ No se encontraron empleados válidos en el archivo"; return; }
+
+            _asistenciaFilePath = _asistenciaDespensaPath;
+            await CargarAsistencia(data);
+
+            Invitados.Clear();
+            foreach (var item in data.OrderBy(i => i.Nombre))
+                Invitados.Add(item);
+
+            StatusMessage = $"✅ {data.Count} empleados cargados | {data.Count(x => x.TieneDerechoADespensa)} con despensa | {data.Count(x => x.Asistio)} ya entregadas";
+            ActualizarEstadisticas();
+            FiltrarInvitados();
         }
 
         private static bool EsPadronEntrega(XLWorkbook workbook)
@@ -915,6 +996,7 @@ namespace CheckInApp.ViewModels
             {
                 IsScanning = false;
                 EsRegistroDuplicado = false;
+                InvitadoSeleccionado = null; // no mostrar al empleado anterior si este registro no procede
 
                 var codigo = LimpiarCodigoEscaneado(resultado);
                 var empleado = BuscarEmpleado(codigo);
@@ -961,14 +1043,43 @@ namespace CheckInApp.ViewModels
                 }
                 #endregion
 
+                // Despensa con examen médico pendiente (hoja PARA RETENER DESPENSA)
+                if (empleado.EsDespensa && !empleado.ExamenMedico)
+                {
+                    bool entregar = await Application.Current.MainPage.DisplayAlert(
+                        "⚠️ EXAMEN MÉDICO PENDIENTE",
+                        $"👤 {empleado.Nombre}\n🏢 {empleado.Departamento}\n📋 Nómina: {empleado.Nomina}\n\n" +
+                        "Tiene derecho a despensa, pero tiene un trámite pendiente con Servicio Médico.\n\n¿Entregar de todos modos?",
+                        "Sí, entregar", "No, retener");
+
+                    if (!entregar)
+                    {
+                        StatusMessage = $"⛔ Despensa retenida: {empleado.Nombre} (examen médico pendiente)";
+                        return;
+                    }
+
+                    empleado.Asistio = true;
+                    empleado.HoraCheckIn = DateTime.Now;
+                    empleado.RegistroForzado = true;
+
+                    await GuardarAsistencia();
+                    ActualizarEstadisticas();
+                    InvitadoSeleccionado = empleado;
+                    StatusMessage = $"⚠️ {empleado.Nombre} | Entregar: 1 DESPENSA (examen médico pendiente — FORZADO)";
+                    Vibration.Vibrate(TimeSpan.FromMilliseconds(200));
+                    FiltrarInvitados();
+                    return;
+                }
+
                 #region VALIDACIÓN DE DERECHO A ÚTILES
                 // CORRECCIÓN: Usar 'TieneDerechoAUtiles' en lugar de 'TieneDerechoADespensa'
                 if (!empleado.TieneDerechoAUtiles)
                 {
                     bool continuar = await Application.Current.MainPage.DisplayAlert(
-                        "⚠️ SIN DERECHO A ÚTILES ESCOLARES",
+                        empleado.EsDespensa ? "⚠️ SIN DERECHO A DESPENSA" : "⚠️ SIN DERECHO A ÚTILES ESCOLARES",
                         $"El empleado:\n\n👤 {empleado.Nombre}\n🏢 {empleado.Departamento}\n📋 Nómina: {empleado.Nomina}\n\n" +
-                        "NO aparece en las listas de Primaria ni Preescolar.\n\n¿Deseas registrar la entrega de todos modos?",
+                        (empleado.EsDespensa ? "NO aparece en la lista CON DERECHO A DESPENSA." : "NO aparece en las listas de Primaria ni Preescolar.") +
+                        "\n\n¿Deseas registrar la entrega de todos modos?",
                         "Sí, registrar", "No, cancelar");
 
                     if (!continuar)
@@ -984,7 +1095,7 @@ namespace CheckInApp.ViewModels
                     await GuardarAsistencia();
                     ActualizarEstadisticas();
 
-                    StatusMessage = $"⚠️ {empleado.Nombre} registrado (SIN DERECHO A ÚTILES — FORZADO)";
+                    StatusMessage = $"⚠️ {empleado.Nombre} registrado (SIN DERECHO{(empleado.EsDespensa ? " A DESPENSA" : " A ÚTILES")} — FORZADO)";
                 }
                 else
                 {
@@ -1437,7 +1548,9 @@ namespace CheckInApp.ViewModels
                     "📄  CSV — Datos para análisis",
                     "🔷  JSON — Datos estructurados"
                 };
-                if (Invitados.Any(i => !string.IsNullOrEmpty(i.Entrega)))
+                if (Invitados.Any(i => i.EsDespensa))
+                    opciones.Insert(0, "🛒  Entrega RH (.xlsx) — Lista con columna RECIBIDO");
+                else if (Invitados.Any(i => !string.IsNullOrEmpty(i.Entrega)))
                     opciones.Insert(0, "🧣  Entrega RH (.xlsx) — Lista con columna RECIBIDO");
                 if (Invitados.Any(i => i.EsRifa))
                 {
@@ -1461,7 +1574,9 @@ namespace CheckInApp.ViewModels
 
                 string archivo = formato switch
                 {
-                    var f when f.Contains("Entrega RH") => await GenerarReporteEntrega(),
+                    var f when f.Contains("Entrega RH") => Invitados.Any(i => i.EsDespensa)
+                        ? await GenerarReporteDespensa()
+                        : await GenerarReporteEntrega(),
                     var f when f.Contains("Lector (A / B)") => await ConfigurarLectorMenu(),
                     var f when f.Contains("Participantes con boleto") => await GenerarCsvWeb(),
                     var f when f.Contains("Asistencia Posada") => await GenerarCsvPosada(),
@@ -1521,6 +1636,48 @@ namespace CheckInApp.ViewModels
                 ws.Columns().AdjustToContents();
 
                 var filePath = Path.Combine(FileSystem.CacheDirectory, $"Entrega_Cobijas_{fecha:yyyyMMdd_HHmm}.xlsx");
+                wb.SaveAs(filePath);
+                return filePath;
+            });
+        }
+
+        // Toda la lista con derecho (más los forzados), con RECIBIDO = SI para quienes ya recogieron.
+        private async Task<string> GenerarReporteDespensa()
+        {
+            var lista = Invitados.Where(i => i.TieneDerechoADespensa || i.Asistio).OrderBy(i => i.Nomina).ToList();
+            var fecha = DateTime.Now;
+            return await Task.Run(() =>
+            {
+                using var wb = new XLWorkbook();
+                var ws = wb.Worksheets.Add("Entrega despensa");
+                string[] enc = { "NOMINA", "NOMBRE", "DEPARTAMENTO", "CON DERECHO", "RECIBIDO", "HORA DE ENTREGA", "OBSERVACIÓN" };
+                for (int c = 0; c < enc.Length; c++)
+                {
+                    var cell = ws.Cell(1, c + 1);
+                    cell.Value = enc[c];
+                    cell.Style.Font.Bold = true;
+                    cell.Style.Font.FontColor = XLColor.White;
+                    cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#0F2E4D");
+                }
+
+                int r = 2;
+                foreach (var e in lista)
+                {
+                    ws.Cell(r, 1).Value = e.Nomina;
+                    ws.Cell(r, 2).Value = e.Nombre;
+                    ws.Cell(r, 3).Value = e.Departamento;
+                    ws.Cell(r, 4).Value = e.TieneDerechoADespensa ? "SI" : "NO";
+                    ws.Cell(r, 5).Value = e.Asistio ? "SI" : "";
+                    ws.Cell(r, 6).Value = e.Asistio ? e.HoraCheckIn?.ToString("yyyy-MM-dd HH:mm:ss") ?? "" : "";
+                    ws.Cell(r, 7).Value = e.RegistroForzado ? "AUTORIZADO MANUALMENTE" : "";
+                    r++;
+                }
+
+                ws.SheetView.FreezeRows(1);
+                ws.Range(1, 1, r - 1, enc.Length).SetAutoFilter();
+                ws.Columns().AdjustToContents();
+
+                var filePath = Path.Combine(FileSystem.CacheDirectory, $"Entrega_Despensa_{fecha:yyyyMMdd_HHmm}.xlsx");
                 wb.SaveAs(filePath);
                 return filePath;
             });

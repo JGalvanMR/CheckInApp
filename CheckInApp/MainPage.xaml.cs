@@ -159,6 +159,11 @@ public partial class MainPage : ContentPage
                 DetailSheet.TranslateTo(0, 0, 350, Easing.CubicOut)
             );
         }
+        else
+        {
+            // Sin registro (duplicado, cancelado o no encontrado): no dejar un panel vacío abierto
+            OverlayGrid.IsVisible = false;
+        }
     }
 
     private async Task OcultarPanelDetalle()

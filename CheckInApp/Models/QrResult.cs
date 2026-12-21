@@ -43,6 +43,16 @@ namespace CheckInApp.Models
         // Entrega de artículos (ej. "COBIJA"): si tiene valor, el registro es una entrega, no rifa ni útiles.
         public string Entrega { get; set; }
 
+        [JsonIgnore]
+        public bool EsDespensa => Entrega == "DESPENSA";
+
+        [JsonIgnore]
+        public string AvisoForzado => !EsDespensa
+            ? "⚠️ Este empleado NO tiene derecho a útiles escolares. Registro autorizado manualmente."
+            : TieneDerechoADespensa
+                ? "⚠️ Examen médico pendiente. Entrega autorizada manualmente."
+                : "⚠️ Este empleado NO tiene derecho a despensa. Entrega autorizada manualmente.";
+
         // En la hoja PARTICIPANTES: recibe boleto. Si es false, solo se registra su asistencia a la Posada.
         public bool EsParticipante { get; set; }
 
@@ -58,6 +68,7 @@ namespace CheckInApp.Models
         {
             get
             {
+                if (EsDespensa) return TieneDerechoADespensa ? "🛒 ENTREGA: DESPENSA" : "⚠️ SIN DERECHO A DESPENSA";
                 if (!string.IsNullOrEmpty(Entrega)) return "🧣 ENTREGA: " + Entrega;
                 if (EsRifa) return EsParticipante ? "🎟️ PARTICIPA EN LA RIFA" : "🎉 ASISTE · NO PARTICIPA EN RIFA";
                 if (AplicaPrimaria && AplicaPreescolar) return "🎒 PRIMARIA Y PREESCOLAR";
